@@ -202,3 +202,13 @@ fn channels_rendered_side_by_side_sound_the_same_as_one_by_one() {
     assert!(heard > 0.1, "the decks are heard: {heard}");
     assert!(serial_control.state().sample_deck[3].is_some());
 }
+
+#[test]
+fn restarted_workers_keep_the_choice_of_side_by_side_and_are_ready() {
+    let mut workers = ChannelWorkers::new(RATE, 3, 256, Priority::Any);
+    workers.set_side_by_side(false);
+    workers.restart(RATE, 128);
+    assert!(!workers.side_by_side, "the choice stays");
+    assert_eq!(workers.threads.len(), 3);
+    assert_eq!(workers.shared.ready.load(Ordering::Acquire), 3);
+}

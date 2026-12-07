@@ -569,6 +569,14 @@ impl Renderer {
         self.input = feed;
     }
 
+    /// Starts the channel workers again for a device calling back every
+    /// `period_frames` frames (their real-time priority is set for one
+    /// period). Only while no callback can run.
+    pub fn restart_workers(&mut self, period_frames: u32) {
+        self.channel_workers
+            .restart(self.sample_rate, period_frames);
+    }
+
     pub fn set_output_latency(&mut self, latency: Duration) {
         self.output_latency_us = i64::try_from(latency.as_micros()).unwrap_or(0);
     }
@@ -1235,6 +1243,11 @@ impl Engine {
         let mut opened = open_device(config, Some(rate))?;
         if opened.info.sample_rate != rate {
             return Err(Error::RateUnavailable(rate));
+        }
+        // The stream is stopped: workers for the new buffer's period, ready
+        // before the callbacks begin.
+        if let Ok(mut r) = renderer.lock() {
+            r.restart_workers(opened.info.buffer_frames.unwrap_or(DEFAULT_BUFFER_FRAMES));
         }
         self.lost.store(false, Ordering::Relaxed);
         self.input = None;

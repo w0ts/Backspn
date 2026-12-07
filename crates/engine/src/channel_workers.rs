@@ -34,6 +34,9 @@ use crate::{DECKS, MAX_BLOCK_FRAMES};
 /// Spins of the waiting audio thread before it starts yielding its core.
 const SPINS_BEFORE_YIELD: u32 = 1 << 14;
 
+/// How long `restart` waits for the new workers to get real-time priority.
+const READY_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// What a channel plays this callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
@@ -187,6 +190,9 @@ pub(crate) struct ChannelWorkers {
     work: [Option<Box<ChannelWork>>; DECKS],
     /// Off: the audio thread renders every channel.
     side_by_side: bool,
+    /// Workers asked for and how they take channels, to start them again.
+    wanted: usize,
+    priority: Priority,
 }
 
 impl std::fmt::Debug for ChannelWorkers {
@@ -208,6 +214,7 @@ impl ChannelWorkers {
         period_frames: u32,
         priority: Priority,
     ) -> Self {
+        let threads_wanted = threads;
         let shared = Arc::new(Shared {
             todo: ArrayQueue::new(DECKS),
             done: ArrayQueue::new(DECKS),
@@ -234,6 +241,36 @@ impl ChannelWorkers {
             threads,
             work: std::array::from_fn(|i| Some(Box::new(ChannelWork::new(i, sample_rate)))),
             side_by_side: true,
+            wanted: threads_wanted,
+            priority,
+        }
+    }
+
+    /// Starts the workers again for a device calling back every
+    /// `period_frames` frames: their real-time priority is set for one
+    /// period, so a new buffer size needs new workers. The old ones retire
+    /// by themselves. Allocates, spawns and waits: only while no callback
+    /// can run (the stream stopped), never on the audio thread.
+    pub(crate) fn restart(&mut self, sample_rate: u32, period_frames: u32) {
+        let side_by_side = self.side_by_side;
+        *self = Self::new(sample_rate, self.wanted, period_frames, self.priority);
+        self.side_by_side = side_by_side;
+        self.wait_ready(READY_WAIT);
+    }
+
+    /// Waits, at most `limit`, until every worker that will take channels
+    /// has real-time priority, so the first callbacks already use them. A
+    /// worker that cannot get it never counts: the limit ends the wait and
+    /// the audio thread renders alone.
+    fn wait_ready(&self, limit: std::time::Duration) {
+        if self.priority != Priority::RealTime {
+            return;
+        }
+        let start = std::time::Instant::now();
+        while self.shared.ready.load(Ordering::Acquire) < self.threads.len()
+            && start.elapsed() < limit
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 
